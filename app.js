@@ -1,183 +1,61 @@
-const categories = {
-  expense: [['🍜', 'Food & dining'], ['🛍️', 'Shopping'], ['🚗', 'Transport'], ['🏠', 'Home & bills'], ['💊', 'Health'], ['🎬', 'Entertainment'], ['📚', 'Education'], ['✦', 'Other']],
-  income: [['💼', 'Salary'], ['🧾', 'Freelance'], ['📈', 'Investment'], ['🎁', 'Gift'], ['✦', 'Other']]
-};
-const icons = Object.fromEntries([...categories.expense, ...categories.income].map(([icon, name]) => [name, icon]));
-const $ = selector => document.querySelector(selector);
-const money = amount => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount);
-const fmtdate = value => new Date(value + 'T12:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-const today = () => new Date().toISOString().slice(0, 10);
-const monthNow = today().slice(0, 7);
-let records = [];
-let selectedMonth = monthNow;
-let selectedType = 'expense';
-let supabaseClient = null;
-let currentUser = null;
-let liveChannel = null;
-let busy = false;
-
-try { records = JSON.parse(localStorage.getItem('pocket-entries-v1') || '[]'); } catch { records = []; }
-const cloudConfig = window.POCKET_CONFIG || {};
-const cloudReady = Boolean(cloudConfig.url && cloudConfig.anonKey && !cloudConfig.url.includes('YOUR_') && !cloudConfig.anonKey.includes('YOUR_'));
-if (cloudReady && window.supabase) supabaseClient = window.supabase.createClient(cloudConfig.url, cloudConfig.anonKey);
-
-function saveLocal() { localStorage.setItem('pocket-entries-v1', JSON.stringify(records)); }
-function setSyncStatus(text, color) { $('#syncStatus').textContent = text; $('#syncStatus').style.color = color || ''; }
-function setupMonths() {
-  const select = $('#monthSelect');
-  const months = new Set([monthNow, ...records.map(record => record.date.slice(0, 7))]);
-  select.innerHTML = [...months].sort().reverse().map(month => `<option value="${month}">${new Date(month + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</option>`).join('');
-  if (!months.has(selectedMonth)) selectedMonth = monthNow;
-  select.value = selectedMonth;
-}
-function renderChart(node, type) {
-  const values = Array(6).fill(0);
-  for (const record of records) {
-    if (record.type !== type) continue;
-    const date = new Date(record.date + 'T12:00:00');
-    const current = new Date(selectedMonth + '-01T12:00:00');
-    const diff = (current.getFullYear() - date.getFullYear()) * 12 + current.getMonth() - date.getMonth();
-    if (diff >= 0 && diff < 6) values[5 - diff] += Number(record.amount);
-  }
-  const max = Math.max(...values, 1);
-  node.innerHTML = '';
-  values.forEach((value, index) => {
-    const month = new Date(selectedMonth + '-01T12:00:00');
-    month.setMonth(month.getMonth() - (5 - index));
-    const wrap = document.createElement('div'); wrap.className = 'barwrap';
-    const bar = document.createElement('div'); bar.className = 'bar' + (index === 5 ? ' current' : ''); bar.style.height = Math.max(3, value / max * 48) + 'px';
-    const label = document.createElement('div'); label.className = 'barlabel'; label.textContent = month.toLocaleDateString('en-IN', { month: 'short' });
-    wrap.append(bar, label); node.append(wrap);
-  });
-}
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-}
-function render() {
-  setupMonths();
-  const monthRecords = records.filter(record => record.date.startsWith(selectedMonth));
-  const income = monthRecords.filter(record => record.type === 'income').reduce((sum, record) => sum + Number(record.amount), 0);
-  const expense = monthRecords.filter(record => record.type === 'expense').reduce((sum, record) => sum + Number(record.amount), 0);
-  $('#income').textContent = money(income); $('#expense').textContent = money(expense); $('#balance').textContent = money(income - expense);
-  $('#count').textContent = monthRecords.length; $('#savings').textContent = income ? Math.round((income - expense) / income * 100) + '%' : '—';
-  renderChart($('#incomeChart'), 'income'); renderChart($('#expenseChart'), 'expense');
-  const categoriesFound = [...new Set(records.map(record => record.category))].sort();
-  const categoryFilter = $('#categoryFilter'); const oldCategory = categoryFilter.value;
-  categoryFilter.innerHTML = '<option value="all">All categories</option>' + categoriesFound.map(category => `<option>${escapeHtml(category)}</option>`).join('');
-  categoryFilter.value = categoriesFound.includes(oldCategory) ? oldCategory : 'all';
-  const filtered = monthRecords.filter(record => ($('#typeFilter').value === 'all' || record.type === $('#typeFilter').value) && (categoryFilter.value === 'all' || record.category === categoryFilter.value)).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
-  $('#entryCount').textContent = `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'} · ${new Date(selectedMonth + '-01T12:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}`;
-  const root = $('#entries');
-  if (!filtered.length) {
-    root.innerHTML = '<div class="empty"><div class="emptyicon">◌</div><strong>Nothing here just yet</strong><div style="font-size:12px;margin-top:4px">Add your first entry to start tracking.</div></div>';
-    return;
-  }
-  root.innerHTML = filtered.map(record => `<div class="entry"><div class="entry-icon">${icons[record.category] || '✦'}</div><div><div class="entry-name">${escapeHtml(record.description)}</div><div class="entry-note">${record.note ? escapeHtml(record.note) : record.type === 'income' ? 'Income' : 'Expense'}</div></div><div class="entry-date">${fmtdate(record.date)}</div><div class="entry-cat">${escapeHtml(record.category)}</div><div class="amount ${record.type}">${record.type === 'income' ? '+' : '−'}${money(record.amount)}</div><button class="del" data-id="${escapeHtml(record.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(record.description)}">×</button></div>`).join('');
-  root.querySelectorAll('.del').forEach(button => button.onclick = () => deleteEntry(button.dataset.id));
-}
-function toast(message) { const node = $('#toast'); node.textContent = message; node.classList.add('show'); setTimeout(() => node.classList.remove('show'), 2200); }
-function setCategories() { $('#entryCategory').innerHTML = categories[selectedType].map(([icon, category]) => `<option value="${category}">${icon} &nbsp; ${category}</option>`).join(''); }
-function openModal() {
-  selectedType = 'expense'; $('#entryType').value = selectedType;
-  document.querySelectorAll('.type-toggle button').forEach(button => button.classList.toggle('active', button.dataset.type === selectedType));
-  setCategories(); $('#entryDate').value = today(); $('#modalback').classList.add('open'); setTimeout(() => $('#description').focus(), 50);
-}
-function closeModal() { $('#modalback').classList.remove('open'); }
-function openAccountModal() {
-  if (!cloudReady) { toast('Cloud sync setup is needed first'); return; }
-  $('#accountModal').classList.add('open'); $('#authMessage').textContent = ''; $('#authEmail').focus();
-}
-function closeAccountModal() { $('#accountModal').classList.remove('open'); }
-async function refreshCloudEntries() {
-  if (!currentUser) return;
-  const { data, error } = await supabaseClient.from('entries').select('*').eq('user_id', currentUser.id).order('date', { ascending: false });
-  if (error) { setSyncStatus('Sync error', '#a24f41'); toast(error.message); return; }
-  records = data.map(row => ({ id: row.id, type: row.type, description: row.description, amount: Number(row.amount), date: row.date, category: row.category, note: row.note || '', created: new Date(row.created_at).getTime() }));
-  saveLocal(); render(); setSyncStatus('Synced live', '#245c43');
-}
-async function migrateLocalEntries() {
-  if (!records.length) return;
-  const { data, error } = await supabaseClient.from('entries').select('id').eq('user_id', currentUser.id);
-  if (error) throw error;
-  const knownIds = new Set(data.map(row => row.id));
-  const missing = records.filter(record => !knownIds.has(record.id)).map(record => ({ ...record, user_id: currentUser.id }));
-  if (!missing.length) return;
-  const { error: insertError } = await supabaseClient.from('entries').upsert(missing.map(record => ({ id: record.id, user_id: currentUser.id, type: record.type, description: record.description, amount: record.amount, date: record.date, category: record.category, note: record.note || '', created_at: new Date(record.created || Date.now()).toISOString() })), { onConflict: 'id' });
-  if (insertError) throw insertError;
-}
-async function activateSession(user) {
-  if (currentUser?.id === user.id) return;
-  currentUser = user;
-  $('#accountBtn').textContent = 'Sign out';
-  $('#accountBtn').title = user.email;
-  $('#topEmail').textContent = user.email;
-  setSyncStatus('Syncing…', '#777d75');
-  try {
-    await migrateLocalEntries();
-    await refreshCloudEntries();
-    if (liveChannel) await supabaseClient.removeChannel(liveChannel);
-    liveChannel = supabaseClient.channel('pocket-entries-' + user.id).on('postgres_changes', { event: '*', schema: 'public', table: 'entries', filter: 'user_id=eq.' + user.id }, () => refreshCloudEntries()).subscribe(status => {
-      if (status === 'SUBSCRIBED') setSyncStatus('Synced live', '#245c43');
-      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setSyncStatus('Reconnecting…', '#a24f41');
-    });
-  } catch (error) { setSyncStatus('Sync error', '#a24f41'); toast(error.message); }
-}
-async function signOut() {
-  if (liveChannel) { await supabaseClient.removeChannel(liveChannel); liveChannel = null; }
-  await supabaseClient.auth.signOut(); currentUser = null; records = [];
-  $('#accountBtn').textContent = 'Connect account'; $('#topEmail').textContent = 'Sign in to sync across devices';
-  setSyncStatus('Signed out'); saveLocal(); render();
-}
-async function saveEntry(event) {
-  event.preventDefault();
-  const record = { id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), type: selectedType, description: $('#description').value.trim(), amount: Number($('#entryAmount').value), date: $('#entryDate').value, category: $('#entryCategory').value, note: $('#entryNote').value.trim(), created: Date.now() };
-  if (currentUser) {
-    const { error } = await supabaseClient.from('entries').insert({ id: record.id, user_id: currentUser.id, type: record.type, description: record.description, amount: record.amount, date: record.date, category: record.category, note: record.note, created_at: new Date(record.created).toISOString() });
-    if (error) { toast('Could not sync entry: ' + error.message); return; }
-  } else { records.push(record); saveLocal(); }
-  selectedMonth = record.date.slice(0, 7); render(); closeModal(); $('#entryForm').reset(); toast(currentUser ? 'Entry saved and syncing' : 'Entry saved locally');
-}
-async function deleteEntry(id) {
-  if (currentUser) {
-    const { error } = await supabaseClient.from('entries').delete().eq('id', id).eq('user_id', currentUser.id);
-    if (error) { toast('Could not delete: ' + error.message); return; }
-  } else { records = records.filter(record => record.id !== id); saveLocal(); render(); }
-  toast('Entry deleted');
-}
-async function handleAuth(event) {
-  event.preventDefault(); if (busy) return;
-  busy = true; $('#authSubmit').disabled = true; $('#authMessage').textContent = 'Connecting…';
-  const email = $('#authEmail').value.trim(); const password = $('#authPassword').value;
-  const action = $('#authMode').value;
-  const result = action === 'signup' ? await supabaseClient.auth.signUp({ email, password }) : await supabaseClient.auth.signInWithPassword({ email, password });
-  busy = false; $('#authSubmit').disabled = false;
-  if (result.error) { $('#authMessage').textContent = result.error.message; return; }
-  if (action === 'signup' && !result.data.session) { $('#authMessage').textContent = 'Check your email to confirm the account, then sign in here.'; return; }
-  closeAccountModal(); $('#authForm').reset(); if (result.data.user) await activateSession(result.data.user); toast(action === 'signup' ? 'Account created' : 'Signed in');
-}
-function exportCsv() {
-  if (!records.length) { toast('No entries to export'); return; }
-  const csv = [['date', 'type', 'description', 'category', 'amount', 'note'], ...records.map(record => [record.date, record.type, record.description, record.category, record.amount, record.note || ''])].map(row => row.map(value => '"' + String(value).replaceAll('"', '""') + '"').join(',')).join('\n');
-  const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); link.download = 'pocket-transactions.csv'; link.click(); URL.revokeObjectURL(link.href); toast('CSV exported');
-}
-
-$('#addBtn').onclick = openModal; $('#closeModal').onclick = closeModal; $('#cancelModal').onclick = closeModal;
-$('#modalback').onclick = event => { if (event.target === $('#modalback')) closeModal(); };
-$('#accountBtn').onclick = () => currentUser ? signOut() : openAccountModal();
-$('#closeAccountModal').onclick = closeAccountModal; $('#cancelAccount').onclick = closeAccountModal;
-$('#accountModal').onclick = event => { if (event.target === $('#accountModal')) closeAccountModal(); };
-$('#authForm').onsubmit = handleAuth;
-$('#authMode').onchange = () => { const creating = $('#authMode').value === 'signup'; $('#authSubmit').textContent = creating ? 'Create account' : 'Sign in'; $('#authMessage').textContent = creating ? 'Use the same account on each device.' : ''; };
-$('#entryForm').onsubmit = saveEntry;
-$('#monthSelect').onchange = event => { selectedMonth = event.target.value; render(); };
-$('#typeFilter').onchange = render; $('#categoryFilter').onchange = render; $('#exportBtn').onclick = exportCsv;
-document.querySelectorAll('.type-toggle button').forEach(button => button.onclick = () => { selectedType = button.dataset.type; $('#entryType').value = selectedType; document.querySelectorAll('.type-toggle button').forEach(item => item.classList.toggle('active', item === button)); setCategories(); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeModal(); closeAccountModal(); } });
-$('#entryDate').value = today(); setCategories(); render();
-if (!cloudReady) { setSyncStatus('Local only'); $('#accountBtn').textContent = 'Set up sync'; $('#topEmail').textContent = 'Cloud project not configured'; }
-else if (!supabaseClient) { setSyncStatus('Cloud unavailable', '#a24f41'); }
-else {
-  $('#topEmail').textContent = 'Sign in to sync across devices';
-  supabaseClient.auth.getSession().then(({ data: { session } }) => { if (session) activateSession(session.user); });
-  supabaseClient.auth.onAuthStateChange((event, session) => { if (event === 'SIGNED_IN' && session && session.user.id !== currentUser?.id) setTimeout(() => activateSession(session.user), 0); });
-}
+const defaults={expense:[['🍜','Food & dining'],['🛍️','Shopping'],['🚗','Transport'],['🏠','Home & bills'],['💊','Health'],['🎬','Entertainment'],['📚','Education'],['✦','Other']],income:[['💼','Salary'],['🧾','Freelance'],['📈','Investment'],['🎁','Gift'],['✦','Other']]};
+const $=s=>document.querySelector(s), key='pocket-state-v2', oldKey='pocket-entries-v1';
+const today=()=>new Date().toISOString().slice(0,10), monthNow=()=>today().slice(0,7);
+const money=n=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n);
+const fmtdate=v=>new Date(v+'T12:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
+const escapeHtml=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const makeId=()=>crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const state=(()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}})();
+let records=state.records||[];if(!records.length){try{records=JSON.parse(localStorage.getItem(oldKey)||'[]')}catch{records=[]}}
+let customCategories=state.categories||[], budgets=state.budgets||[], rules=state.rules||[], queue=state.queue||[], selectedMonth=monthNow(), selectedType='expense', client=null,user=null,channel=null,busy=false;
+const cfg=window.POCKET_CONFIG||{},ready=Boolean(cfg.url&&cfg.anonKey&&!cfg.url.includes('YOUR_')&&!cfg.anonKey.includes('YOUR_'));
+if(ready&&window.supabase)client=window.supabase.createClient(cfg.url,cfg.anonKey);
+function persist(){localStorage.setItem(key,JSON.stringify({records, categories:customCategories,budgets,rules,queue}));}
+function toast(t){const n=$('#toast');n.textContent=t;n.classList.add('show');setTimeout(()=>n.classList.remove('show'),2400)}
+function status(t,c=''){ $('#syncStatus').textContent=t;$('#syncStatus').style.color=c; }
+function categoriesFor(type){return [...defaults[type],...customCategories.filter(c=>c.type===type).map(c=>[c.icon||'✦',c.name])];}
+function selectCategories(select,type,allowAdd=false){select.innerHTML=categoriesFor(type).map(([icon,name])=>`<option value="${escapeHtml(name)}">${icon} ${escapeHtml(name)}</option>`).join('')+(allowAdd?'<option value="__add">＋ Add category…</option>':'');}
+function setupMonths(){const months=new Set([monthNow(),...records.map(r=>r.date.slice(0,7))]);$('#monthSelect').innerHTML=[...months].sort().reverse().map(m=>`<option value="${m}">${new Date(m+'-01T12:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'})}</option>`).join('');if(!months.has(selectedMonth))selectedMonth=monthNow();$('#monthSelect').value=selectedMonth;}
+function chart(node,type){const vals=Array(6).fill(0),cur=new Date(selectedMonth+'-01T12:00:00');for(const r of records){if(r.type!==type)continue;const d=new Date(r.date+'T12:00:00'),diff=(cur.getFullYear()-d.getFullYear())*12+cur.getMonth()-d.getMonth();if(diff>=0&&diff<6)vals[5-diff]+=+r.amount}const max=Math.max(...vals,1);node.innerHTML='';vals.forEach((v,i)=>{const d=new Date(selectedMonth+'-01T12:00:00');d.setMonth(d.getMonth()-5+i);const w=document.createElement('div');w.className='barwrap';const b=document.createElement('div');b.className='bar'+(i===5?' current':'');b.style.height=Math.max(3,v/max*48)+'px';const l=document.createElement('div');l.className='barlabel';l.textContent=d.toLocaleDateString('en-IN',{month:'short'});w.append(b,l);node.append(w)});}
+function renderBudgets(){const rows=budgets.filter(b=>b.month===selectedMonth);const root=$('#budgets');if(!rows.length){root.innerHTML='<div class="empty" style="padding:22px">No budgets set for this month. Set a category limit to track progress.</div>';return}root.innerHTML=rows.map(b=>{const spent=records.filter(r=>r.type==='expense'&&r.category===b.category&&r.date.startsWith(b.month)).reduce((a,r)=>a+ +r.amount,0),pct=Math.min(100,spent/+b.amount*100);return `<div class="budget-row"><button class="budget-remove" data-budget="${escapeHtml(b.id)}" aria-label="Remove budget">×</button><div class="budget-meta"><strong>${escapeHtml(b.category)}</strong><span>${money(spent)} / ${money(b.amount)}</span></div><div class="budget-track"><div class="budget-fill ${spent>b.amount?'over':''}" style="width:${pct}%"></div></div><div class="sub" style="margin-top:5px">${spent>b.amount?`${money(spent-b.amount)} over budget`:`${money(Math.max(0,b.amount-spent))} remaining`}</div></div>`}).join('');root.querySelectorAll('[data-budget]').forEach(b=>b.onclick=()=>removeBudget(b.dataset.budget));}
+function render(){setupMonths();const inMonth=records.filter(r=>r.date.startsWith(selectedMonth)),inc=inMonth.filter(r=>r.type==='income').reduce((a,r)=>a+ +r.amount,0),exp=inMonth.filter(r=>r.type==='expense').reduce((a,r)=>a+ +r.amount,0);$('#income').textContent=money(inc);$('#expense').textContent=money(exp);$('#balance').textContent=money(inc-exp);$('#count').textContent=inMonth.length;$('#savings').textContent=inc?Math.round((inc-exp)/inc*100)+'%':'—';chart($('#incomeChart'),'income');chart($('#expenseChart'),'expense');
+ const cats=[...new Set([...defaults.expense,...defaults.income,...customCategories.map(c=>[c.icon,c.name]),...records.map(r=>['✦',r.category])].map(x=>x[1]))].sort(),filter=$('#categoryFilter'),old=filter.value;filter.innerHTML='<option value="all">All categories</option>'+cats.map(c=>`<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');filter.value=cats.includes(old)?old:'all';
+ const list=inMonth.filter(r=>($('#typeFilter').value==='all'||r.type===$('#typeFilter').value)&&(filter.value==='all'||r.category===filter.value)).sort((a,b)=>b.date.localeCompare(a.date)||(b.created||0)-(a.created||0));$('#entryCount').textContent=`${list.length} ${list.length===1?'entry':'entries'} · ${new Date(selectedMonth+'-01T12:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'})}`;
+ const root=$('#entries');if(!list.length){root.innerHTML='<div class="empty"><div class="emptyicon">◌</div><strong>Nothing here just yet</strong><div style="font-size:12px;margin-top:4px">Add your first entry to start tracking.</div></div>'}else{root.innerHTML=list.map(r=>`<div class="entry"><div class="entry-icon">${(categoriesFor(r.type).find(c=>c[1]===r.category)||[])[0]||'✦'}</div><div><div class="entry-name">${escapeHtml(r.description)}</div><div class="entry-note">${r.note?escapeHtml(r.note):r.type==='income'?'Income':'Expense'}${r.recurring?' · <span class="repeat">↻ '+escapeHtml(r.recurring)+'</span>':''}</div></div><div class="entry-date">${fmtdate(r.date)}</div><div class="entry-cat">${escapeHtml(r.category)}</div><div class="amount ${r.type}">${r.type==='income'?'+':'−'}${money(r.amount)}</div><button class="del" data-id="${escapeHtml(r.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(r.description)}">×</button></div>`).join('');root.querySelectorAll('.del').forEach(b=>b.onclick=()=>deleteEntry(b.dataset.id))}renderBudgets();}
+function openEntry(){selectedType='expense';document.querySelectorAll('.type-toggle button').forEach(b=>b.classList.toggle('active',b.dataset.type===selectedType));$('#entryType').value=selectedType;selectCategories($('#entryCategory'),selectedType,true);$('#entryDate').value=today();$('#entryRepeat').value='none';$('#modalback').classList.add('open');$('#description').focus()}
+function closeEntry(){$('#modalback').classList.remove('open')}
+function toRow(r){return {id:r.id,user_id:user.id,type:r.type,description:r.description,amount:r.amount,date:r.date,category:r.category,note:r.note||'',created_at:new Date(r.created||Date.now()).toISOString(),recurring_id:r.recurring_id||null}}
+function fromRow(r){return {id:r.id,type:r.type,description:r.description,amount:+r.amount,date:r.date,category:r.category,note:r.note||'',created:new Date(r.created_at).getTime(),recurring:r.recurring_label||null,recurring_id:r.recurring_id||null}}
+function enqueue(table,action,row){queue.push({id:makeId(),account_id:user?.id||null,table,action,row});persist()}
+async function pushItem(q){if(!user)return;let req=client.from(q.table);if(q.action==='delete')req=req.delete().eq('id',q.row.id).eq('user_id',user.id);else req=req.upsert({...q.row,user_id:user.id},{onConflict:'id'});const {error}=await req;if(error)throw error;queue=queue.filter(x=>x.id!==q.id);persist()}
+async function flush(){if(!user||!navigator.onLine||busy)return;busy=true;status(queue.length?'Syncing changes…':'Syncing…');try{for(const q of queue.filter(item=>!item.account_id||item.account_id===user.id))await pushItem(q);await refresh()}catch(e){status('Offline changes waiting','#a24f41')}finally{busy=false;}}
+async function refresh(){if(!user||!navigator.onLine)return;const [e,c,b,r]=await Promise.all([client.from('entries').select('*').eq('user_id',user.id),client.from('categories').select('*').eq('user_id',user.id),client.from('budgets').select('*').eq('user_id',user.id),client.from('recurring_rules').select('*').eq('user_id',user.id)]);for(const x of [e,c,b,r])if(x.error)throw x.error;
+ const pendingIds=new Set(queue.filter(q=>(!q.account_id||q.account_id===user.id)&&q.table==='entries').map(q=>q.row.id));let cloud=(e.data||[]).map(fromRow).filter(x=>!pendingIds.has(x.id));for(const q of queue.filter(q=>(!q.account_id||q.account_id===user.id)&&q.table==='entries'))if(q.action!=='delete')cloud.push({...q.row,created:q.row.created||Date.now()});
+ customCategories=(c.data||[]).map(x=>({id:x.id,name:x.name,type:x.type,icon:x.icon}));budgets=(b.data||[]).map(x=>({id:x.id,category:x.category,month:x.month,amount:+x.amount}));rules=(r.data||[]).map(x=>({id:x.id,type:x.type,description:x.description,amount:+x.amount,category:x.category,note:x.note||'',frequency:x.frequency,next_date:x.next_date,active:x.active}));records=cloud.map(x=>({...x,recurring:rules.find(rule=>rule.id===x.recurring_id)?.frequency||null}));persist();render();status(queue.some(q=>!q.account_id||q.account_id===user.id)?'Changes queued offline':'Synced live','#245c43');}
+async function migrateLocal(){if(!records.length&&!customCategories.length&&!budgets.length&&!rules.length)return;const {data,error}=await client.from('entries').select('id').eq('user_id',user.id);if(error)throw error;const ids=new Set(data.map(x=>x.id));for(const rec of records)if(!ids.has(rec.id))enqueue('entries','upsert',toRow(rec));for(const c of customCategories)enqueue('categories','upsert',{...c,user_id:user.id});for(const b of budgets)enqueue('budgets','upsert',{...b,user_id:user.id});for(const rule of rules)enqueue('recurring_rules','upsert',{...rule,user_id:user.id});}
+async function activate(u){if(user?.id===u.id)return;user=u;$('#accountBtn').textContent='Sign out';$('#accountBtn').title=u.email;$('#topEmail').textContent=u.email;try{await migrateLocal();await flush();if(channel)await client.removeChannel(channel);channel=client.channel('pocket-'+u.id).on('postgres_changes',{event:'*',schema:'public',filter:'user_id=eq.'+u.id},()=>refresh()).subscribe(s=>{if(s==='SUBSCRIBED')status('Synced live','#245c43');if(s==='CHANNEL_ERROR'||s==='TIMED_OUT')status('Reconnecting…','#a24f41')});await makeDueEntries();}catch(e){status('Sync error','#a24f41');toast(e.message)}}
+async function signOut(){if(channel){await client.removeChannel(channel);channel=null}await client.auth.signOut();user=null;records=[];budgets=[];customCategories=[];rules=[];$('#accountBtn').textContent='Connect account';$('#topEmail').textContent='Sign in to sync across devices';status('Signed out');persist();render()}
+async function saveEntry(ev){ev.preventDefault();const repeat=$('#entryRepeat').value,r={id:makeId(),type:selectedType,description:$('#description').value.trim(),amount:+$('#entryAmount').value,date:$('#entryDate').value,category:$('#entryCategory').value,note:$('#entryNote').value.trim(),created:Date.now(),recurring:repeat==='none'?null:repeat};if(r.category==='__add')return;if(user){enqueue('entries','upsert',toRow(r));try{await flush()}catch{}}else{records.push(r);persist()}if(repeat!=='none'){const rule={id:makeId(),user_id:user?.id||null,type:r.type,description:r.description,amount:r.amount,category:r.category,note:r.note,frequency:repeat,next_date:advance(r.date,repeat),active:true};rules.push(rule);r.recurring_id=rule.id;if(user){enqueue('entries','upsert',toRow(r));enqueue('recurring_rules','upsert',{...rule,user_id:user.id})}persist();if(user)flush()}selectedMonth=r.date.slice(0,7);render();closeEntry();$('#entryForm').reset();toast(navigator.onLine?'Entry saved':'Saved offline; will sync when connected')}
+function advance(date,frequency){const d=new Date(date+'T12:00:00'),day=d.getDate();if(frequency==='weekly')d.setDate(day+7);if(frequency==='monthly'){d.setDate(1);d.setMonth(d.getMonth()+1);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()))}if(frequency==='yearly'){const year=d.getFullYear()+1,month=d.getMonth();d.setFullYear(year,month,1);d.setDate(Math.min(day,new Date(year,month+1,0).getDate()))}return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
+async function makeDueEntries(){const t=today();for(const rule of rules.filter(x=>x.active)){let next=rule.next_date,guard=0;while(next<=t&&guard++<120){const exists=records.some(x=>x.recurring_id===rule.id&&x.date===next);if(!exists){const rec={id:makeId(),type:rule.type,description:rule.description,amount:+rule.amount,date:next,category:rule.category,note:rule.note||'',created:Date.now(),recurring:rule.frequency,recurring_id:rule.id};records.push(rec);if(user)enqueue('entries','upsert',toRow(rec))}next=advance(next,rule.frequency)}if(next!==rule.next_date){rule.next_date=next;if(user)enqueue('recurring_rules','upsert',{...rule,user_id:user.id})}}persist();if(user)await flush();else render()}
+async function deleteEntry(id){const row=records.find(x=>x.id===id);records=records.filter(x=>x.id!==id);if(user)enqueue('entries','delete',{id});persist();render();if(user)flush();toast('Entry deleted')}
+function openAccount(){if(!ready){toast('Cloud sync setup is needed');return}$('#accountModal').classList.add('open');$('#authMessage').textContent='';$('#authEmail').focus()}
+async function auth(ev){ev.preventDefault();if(busy)return;busy=true;$('#authSubmit').disabled=true;const action=$('#authMode').value,result=action==='signup'?await client.auth.signUp({email:$('#authEmail').value.trim(),password:$('#authPassword').value}):await client.auth.signInWithPassword({email:$('#authEmail').value.trim(),password:$('#authPassword').value});busy=false;$('#authSubmit').disabled=false;if(result.error){$('#authMessage').textContent=result.error.message;return}if(action==='signup'&&!result.data.session){$('#authMessage').textContent='Check your email to confirm, then sign in.';return}$('#accountModal').classList.remove('open');if(result.data.user)await activate(result.data.user);toast(action==='signup'?'Account created':'Signed in')}
+async function saveCategory(type,name,icon='✦'){name=name.trim().slice(0,40);if(!name)return null;if([...defaults[type],...customCategories].some(x=>x[1]===name||x.name===name))return name;const c={id:makeId(),type,name,icon};customCategories.push(c);persist();if(user){enqueue('categories','upsert',{...c,user_id:user.id});await flush()}render();return name}
+async function categoryChange(){const el=$('#entryCategory');if(el.value==='__add'){const name=prompt('New '+selectedType+' category name:');const result=await saveCategory(selectedType,name);selectCategories(el,selectedType,true);if(result)el.value=result}}
+function openBudget(){const cats=categoriesFor('expense');$('#budgetCategory').innerHTML=cats.map(c=>`<option value="${escapeHtml(c[1])}">${c[0]} ${escapeHtml(c[1])}</option>`).join('');$('#budgetMonth').value=selectedMonth;$('#budgetModal').classList.add('open')}
+async function saveBudget(ev){ev.preventDefault();const category=$('#budgetCategory').value,month=$('#budgetMonth').value,amount=+$('#budgetAmount').value;let b=budgets.find(x=>x.category===category&&x.month===month);if(b)b.amount=amount;else{b={id:makeId(),category,month,amount};budgets.push(b)}persist();if(user){enqueue('budgets','upsert',{...b,user_id:user.id});await flush()}$('#budgetModal').classList.remove('open');render();toast('Budget saved')}
+async function removeBudget(id){budgets=budgets.filter(x=>x.id!==id);if(user)enqueue('budgets','delete',{id});persist();render();if(user)flush()}
+function csvCell(s){return '"'+String(s??'').replaceAll('"','""')+'"'}
+function exportCsv(){const rows=[['date','type','description','category','amount','note'],...records.map(r=>[r.date,r.type,r.description,r.category,r.amount,r.note||''])];const blob=new Blob([rows.map(r=>r.map(csvCell).join(',')).join('\n')],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='pocket-transactions.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('CSV exported')}
+function parseCsv(text){const rows=[];let row=[],cell='',quoted=false;for(let i=0;i<text.length;i++){const c=text[i];if(quoted&&c==='"'&&text[i+1]==='"'){cell+='"';i++}else if(c==='"')quoted=!quoted;else if(c===','&&!quoted){row.push(cell);cell=''}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cell);if(row.some(x=>x!==''))rows.push(row);row=[];cell=''}else cell+=c}row.push(cell);if(row.some(x=>x!==''))rows.push(row);return rows}
+async function importCsv(file){try{const rows=parseCsv(await file.text()),head=rows.shift().map(x=>x.trim().toLowerCase()),idx=k=>head.indexOf(k);for(const name of ['date','type','description','category','amount'])if(idx(name)<0)throw Error('CSV requires date,type,description,category,amount columns');let added=0;for(const row of rows){const r={id:makeId(),date:row[idx('date')].trim(),type:row[idx('type')].trim().toLowerCase(),description:row[idx('description')].trim().slice(0,60),category:row[idx('category')].trim(),amount:+row[idx('amount')],note:idx('note')>=0?row[idx('note')].trim():'',created:Date.now()};if(!/^\d{4}-\d\d-\d\d$/.test(r.date)||!['expense','income'].includes(r.type)||!r.description||!r.category||!Number.isFinite(r.amount)||r.amount<=0)continue;if(user)enqueue('entries','upsert',toRow(r));else records.push(r);added++}persist();if(user)await flush();render();toast(`Imported ${added} ${added===1?'entry':'entries'}`)}catch(e){toast('CSV import failed: '+e.message)}}
+$('#addBtn').onclick=openEntry;$('#closeModal').onclick=closeEntry;$('#cancelModal').onclick=closeEntry;$('#modalback').onclick=e=>{if(e.target===$('#modalback'))closeEntry()};$('#entryForm').onsubmit=saveEntry;$('#entryCategory').onchange=categoryChange;
+document.querySelectorAll('.type-toggle button').forEach(b=>b.onclick=()=>{selectedType=b.dataset.type;$('#entryType').value=selectedType;document.querySelectorAll('.type-toggle button').forEach(x=>x.classList.toggle('active',x===b));selectCategories($('#entryCategory'),selectedType,true)});
+$('#accountBtn').onclick=()=>user?signOut():openAccount();$('#closeAccountModal').onclick=$('#cancelAccount').onclick=()=>$('#accountModal').classList.remove('open');$('#authForm').onsubmit=auth;$('#authMode').onchange=()=>{$('#authSubmit').textContent=$('#authMode').value==='signup'?'Create account':'Sign in'};
+$('#monthSelect').onchange=e=>{selectedMonth=e.target.value;render()};$('#typeFilter').onchange=$('#categoryFilter').onchange=render;$('#exportBtn').onclick=exportCsv;$('#importBtn').onclick=()=>$('#csvFile').click();$('#csvFile').onchange=e=>{if(e.target.files[0])importCsv(e.target.files[0]);e.target.value=''};
+$('#addBudgetBtn').onclick=openBudget;$('#closeBudgetModal').onclick=$('#cancelBudget').onclick=()=>$('#budgetModal').classList.remove('open');$('#budgetModal').onclick=e=>{if(e.target===$('#budgetModal'))$('#budgetModal').classList.remove('open')};$('#budgetForm').onsubmit=saveBudget;
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeEntry();$('#accountModal').classList.remove('open');$('#budgetModal').classList.remove('open')}});window.addEventListener('online',()=>{status('Back online · syncing…');flush().then(makeDueEntries)});window.addEventListener('offline',()=>status('Offline · changes saved here','#a24f41'));
+selectCategories($('#entryCategory'),'expense',true);$('#entryDate').value=today();render();makeDueEntries();
+if(!ready){status('Local only');$('#accountBtn').textContent='Set up sync';$('#topEmail').textContent='Cloud project not configured'}else if(!client){status('Cloud unavailable','#a24f41')}else{ $('#topEmail').textContent='Sign in to sync across devices';client.auth.getSession().then(({data:{session}})=>{if(session)activate(session.user)});client.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_IN'&&session)setTimeout(()=>activate(session.user),0)});}
+if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));

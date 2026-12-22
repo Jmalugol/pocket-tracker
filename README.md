@@ -1,6 +1,10 @@
 # Pocket — personal money tracker
 
-Pocket tracks income and expenses and syncs signed-in devices through Supabase. The database schema and per-account RLS policies are in `supabase-schema.sql`.
+Pocket tracks income and expenses, monthly budgets, custom categories, and recurring entries. It supports offline entry capture and syncs signed-in devices through Supabase Realtime.
+
+## Database setup
+
+For an existing Pocket project, apply [`supabase-upgrade.sql`](./supabase-upgrade.sql) once in the Supabase SQL Editor. It preserves the existing `entries` rows and adds the owner-scoped categories, budgets, and recurring rules tables. For a new project, run `supabase-schema.sql` first, then `supabase-upgrade.sql`.
 
 ## Run locally
 
@@ -10,4 +14,14 @@ Open `index.html` in a browser. For account sync, create `config.js` from `confi
 
 GitHub Actions deploys this repository to GitHub Pages. Add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` as repository Actions secrets. The workflow creates `config.js` during deployment, so it is never committed.
 
-The deployed site uses Supabase Auth. Sign into the same account from each device. Row Level Security limits each account to its own entries; new transactions and deletions sync while devices are online.
+Sign into the same account on each device. Row Level Security limits each account to its own data. Entries, budgets, categories, and recurring rules sync when devices are online. When offline, edits are stored in that browser and queued until it reconnects.
+
+## Features
+
+- Add income and expenses with dates, categories, and notes.
+- Review monthly totals, savings rate, entry count, and six-month trends.
+- Set category budgets and view spending progress.
+- Add custom income or expense categories.
+- Schedule weekly, monthly, or yearly recurring entries.
+- Import and export CSV. Imports require `date,type,description,category,amount` columns; `note` is optional. Dates use `YYYY-MM-DD` and types are `income` or `expense`.
+- Install the HTTPS site on iOS or Android from the browser. The app shell remains available offline.

@@ -1,0 +1,11 @@
+{
+  "name": "Pocket Money Tracker",
+  "short_name": "Pocket",
+  "description": "Track income, expenses, budgets and recurring entries.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f3",
+  "theme_color": "#245c43",
+  "icons": [{"src":"./icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
