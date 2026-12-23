@@ -16,6 +16,12 @@ GitHub Actions deploys this repository to GitHub Pages. Add `SUPABASE_URL` and `
 
 Sign into the same account on each device. Row Level Security limits each account to its own data. Entries, budgets, categories, and recurring rules sync when devices are online. When offline, edits are stored in that browser and queued until it reconnects.
 
+## Goals, check-ins, and backups
+
+Create savings goals with target dates and add money toward quarter, half, three-quarter, and completion milestones. Weekly check-ins summarize income and spending and offer one gentle prompt. A daily logging streak can be paused for seven days. Pocket remembers the last category and offers quick presets from recent entries. Save and delete actions offer a brief undo.
+
+Download a full JSON backup and restore it later; restore merges into the current account and skips transactions already present. CSV imports also skip duplicate transactions.
+
 ## Features
 
 - Add income and expenses with dates, categories, and notes.
